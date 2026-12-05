@@ -1,4 +1,5 @@
 use crate::secrets_providers::Substitution;
+use jj_core::diff::{ContentDiff, DiffHunkKind};
 use regex::Regex;
 use std::collections::HashSet;
 
@@ -72,9 +73,40 @@ impl Redactor {
             redacted = redacted.replace(value, REDACTED);
         }
 
-        // Any other line shaped like a template line holding secrets may hold an older secret, so hide its secret slots
+        // Older secrets can only sit in lines that differ from the redacted rendered file, so look for them hunk by hunk
         let rendered_lines: HashSet<&str> = self.redacted_rendered.lines().collect();
-        redacted
+        ContentDiff::by_line([redacted.as_str(), self.redacted_rendered.as_str()])
+            .hunks()
+            .map(|hunk| {
+                let existing_text = std::str::from_utf8(hunk.contents[0]).expect("Line hunks split UTF-8 text at newlines");
+                let rendered_text = std::str::from_utf8(hunk.contents[1]).expect("Line hunks split UTF-8 text at newlines");
+                match hunk.kind {
+                    DiffHunkKind::Matching => existing_text.to_owned(),
+                    DiffHunkKind::Different => self.redact_changed(existing_text, rendered_text, &rendered_lines),
+                }
+            })
+            .collect()
+    }
+
+    /// Hide older secrets in existing lines that a diff pairs with some redacted rendered lines
+    fn redact_changed(&self, existing_text: &str, rendered_text: &str, rendered_lines: &HashSet<&str>) -> String {
+        // Lines replaced by ones holding secrets hold older secrets, unless every secret slot's value is already hidden
+        if rendered_text.matches(REDACTED).count() > existing_text.matches(REDACTED).count() {
+            // An older secret may span lines, so match the replacement's whole shape with any text in its slots
+            let pattern = rendered_text.split(REDACTED).map(regex::escape).collect::<Vec<_>>().join("(?s:.*)");
+            if Regex::new(&format!(r"\A{pattern}\z")).expect("Pattern is built from escaped literals").is_match(existing_text) {
+                return rendered_text.to_owned();
+            }
+
+            // Otherwise the template changed around its secrets too, so nothing shows where they are and every line is hidden
+            return existing_text
+                .split_inclusive('\n')
+                .map(|line| format!("{REDACTED}{}", if line.ends_with('\n') { "\n" } else { "" }))
+                .collect();
+        }
+
+        // Any other line shaped like a template line holding secrets may hold an older secret, so hide its secret slots
+        existing_text
             .split_inclusive('\n')
             .map(|line| {
                 let content = line.strip_suffix('\n').unwrap_or(line);

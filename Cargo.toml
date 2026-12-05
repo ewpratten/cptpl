@@ -4,6 +4,7 @@ description = "Copies a file with its secrets injected to a local path or a remo
 authors = ["Evan Pratten <evan@ewpratten.com>"]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.97.1"
 
 [dependencies]
 anyhow = "1.0.105"
