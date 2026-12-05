@@ -5,23 +5,18 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use cptpl::Host;
 use dialoguer::Confirm;
 use dialoguer::theme::ColorfulTheme;
 use diff::print_color_words;
-use openssh::{KnownHosts, SessionBuilder};
-use openssh_sftp_client::error::{Error as SftpError, SftpErrorKind};
-use openssh_sftp_client::metadata::Permissions;
-use openssh_sftp_client::{Sftp, SftpOptions};
 use redact::Redactor;
 use secrets_providers::{Rendered, Resolver};
 use std::convert::Infallible;
 use std::fmt;
-use std::io::{ErrorKind, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
-use std::time::Duration;
-use tempfile::NamedTempFile;
 
 /// Render a file with its secrets injected and write it locally or to a remote host
 #[derive(Parser)]
@@ -58,90 +53,47 @@ impl FromStr for Destination {
     }
 }
 
-/// The exact file that will be written, with an open connection to its host if it's remote
-enum Target {
-    Local(PathBuf),
-    Remote { host: String, sftp: Sftp, path: PathBuf },
+/// The exact file that will be written, on the host it lives on
+struct Target {
+    host_name: Option<String>,
+    host: Host,
+    path: PathBuf,
 }
 
 impl Target {
-    /// Resolve a destination to a file, connecting through the system ssh client so its config applies
+    /// Resolve a destination to a file, connecting to its host if it's remote
     async fn open(destination: Destination, file_name: &str) -> Result<Self> {
-        match destination {
-            Destination::Local(path) => Ok(Self::Local(if path.is_dir() { path.join(file_name) } else { path })),
+        let (host_name, host, path) = match destination {
+            Destination::Local(path) => (None, Host::Local, path),
             Destination::Remote { host, path } => {
                 let progress = ui::spinner(format!("Connecting to {}", ui::emphasis(&host)));
-                let session = SessionBuilder::default()
-                    .known_hosts_check(KnownHosts::Strict)
-                    .connect_timeout(Duration::from_secs(10))
-                    .connect(&host)
-                    .await
-                    .with_context(|| format!("Failed to connect to {host}"))?;
-                let sftp = Sftp::from_session(session, SftpOptions::default()).await?;
+                let connection = Host::connect(&host).await?;
                 progress.finish_and_clear();
                 ui::success(format!("Connected to {}", ui::emphasis(&host)));
-                let is_dir = sftp.fs().metadata(&path).await.ok().and_then(|metadata| metadata.file_type()).is_some_and(|file_type| file_type.is_dir());
-                let path = if is_dir { path.join(file_name) } else { path };
-                Ok(Self::Remote { host, sftp, path })
+                (Some(host), connection, path)
             }
-        }
+        };
+        let path = if host.is_dir(&path).await { path.join(file_name) } else { path };
+        Ok(Self { host_name, host, path })
     }
 
     /// Current contents of the file, if it exists
     async fn read(&self) -> Result<Option<String>> {
-        let bytes = match self {
-            Self::Local(path) => match std::fs::read(path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error).with_context(|| format!("Failed to read {self}")),
-            },
-            Self::Remote { sftp, path, .. } => match sftp.fs().read(path).await {
-                Ok(bytes) => bytes.to_vec(),
-                Err(SftpError::SftpError(SftpErrorKind::NoSuchFile, _)) => return Ok(None),
-                Err(error) => return Err(error).with_context(|| format!("Failed to read {self}")),
-            },
-        };
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        let bytes = self.host.read(&self.path).await.with_context(|| format!("Failed to read {self}"))?;
+        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
-    /// Write to a private temporary file and swap it in, so readers never see a partial file
+    /// Write the file, only readable by its owner
     async fn write(&self, contents: &str) -> Result<()> {
-        match self {
-            Self::Local(path) => {
-                let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-                let mut temporary_file = NamedTempFile::new_in(directory)?;
-                temporary_file.write_all(contents.as_bytes())?;
-                temporary_file.persist(path)?;
-            }
-            Self::Remote { sftp, path, .. } => {
-                let mut temporary_path = path.clone().into_os_string();
-                temporary_path.push(".cptpl");
-                let mut fs = sftp.fs();
-                let _ = fs.remove_file(&temporary_path).await;
-                let mut file = sftp.options().write(true).create_new(true).open(&temporary_path).await?;
-                file.set_permissions(*Permissions::new().set_read_by_owner(true).set_write_by_owner(true)).await?;
-                file.write_all(contents.as_bytes()).await?;
-                file.close().await?;
-                fs.rename(&temporary_path, path).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Shut the connection down cleanly
-    async fn close(self) -> Result<()> {
-        if let Self::Remote { sftp, .. } = self {
-            sftp.close().await?;
-        }
-        Ok(())
+        self.host.write(&self.path, contents.as_bytes(), 0o600).await
     }
 }
 
 impl fmt::Display for Target {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Self::Local(path) => write!(formatter, "{}", path.display()),
-            Self::Remote { host, path, .. } => write!(formatter, "{host}:{}", path.display()),
+        match &self.host_name {
+            Some(host_name) => write!(formatter, "{host_name}:{}", self.path.display()),
+            None => write!(formatter, "{}", self.path.display()),
         }
     }
 }
@@ -174,7 +126,7 @@ async fn run() -> Result<ExitCode> {
 
     let target = Target::open(args.destination, &file_name).await?;
     let result = deploy(&target, &template, &rendered, args.yes).await;
-    target.close().await?;
+    target.host.close().await?;
     result
 }
 
