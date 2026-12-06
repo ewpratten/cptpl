@@ -30,6 +30,14 @@ struct Args {
     /// Write without asking for confirmation
     #[arg(short, long)]
     yes: bool,
+
+    /// Octal mode to give the file, instead of keeping an existing file's mode or defaulting to 600
+    #[arg(short, long, value_parser = parse_mode)]
+    mode: Option<u32>,
+
+    /// Read and write the remote file as root, through passwordless sudo
+    #[arg(short, long)]
+    sudo: bool,
 }
 
 /// Where the rendered file is written, as given on the command line
@@ -62,12 +70,13 @@ struct Target {
 
 impl Target {
     /// Resolve a destination to a file, connecting to its host if it's remote
-    async fn open(destination: Destination, file_name: &str) -> Result<Self> {
+    async fn open(destination: Destination, file_name: &str, sudo: bool) -> Result<Self> {
         let (host_name, host, path) = match destination {
+            Destination::Local(_) if sudo => bail!("--sudo is only supported for remote destinations"),
             Destination::Local(path) => (None, Host::Local, path),
             Destination::Remote { host, path } => {
                 let progress = ui::spinner(format!("Connecting to {}", ui::emphasis(&host)));
-                let connection = Host::connect(&host).await?;
+                let connection = if sudo { Host::connect_with_sudo(&host).await? } else { Host::connect(&host).await? };
                 progress.finish_and_clear();
                 ui::success(format!("Connected to {}", ui::emphasis(&host)));
                 (Some(host), connection, path)
@@ -83,9 +92,8 @@ impl Target {
         Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
-    /// Write the file, only readable by its owner
-    async fn write(&self, contents: &str) -> Result<()> {
-        self.host.write(&self.path, contents.as_bytes(), 0o600).await
+    async fn write(&self, contents: &str, mode: Option<u32>) -> Result<()> {
+        self.host.write(&self.path, contents.as_bytes(), mode).await
     }
 }
 
@@ -124,18 +132,22 @@ async fn run() -> Result<ExitCode> {
         count => ui::success(format!("Resolved {count} secrets")),
     }
 
-    let target = Target::open(args.destination, &file_name).await?;
-    let result = deploy(&target, &template, &rendered, args.yes).await;
+    let target = Target::open(args.destination, &file_name, args.sudo).await?;
+    let result = deploy(&target, &template, &rendered, args.mode, args.yes).await;
     target.host.close().await?;
     result
 }
 
-async fn deploy(target: &Target, template: &str, rendered: &Rendered, yes: bool) -> Result<ExitCode> {
+async fn deploy(target: &Target, template: &str, rendered: &Rendered, mode: Option<u32>, yes: bool) -> Result<ExitCode> {
     // Skip the write entirely when nothing would change
     let progress = ui::spinner(format!("Reading {}", ui::emphasis(target)));
     let existing = target.read().await?;
     progress.finish_and_clear();
-    if existing.as_deref() == Some(rendered.text.as_str()) {
+    let mode_matches = match mode {
+        Some(mode) => target.host.has_mode(&target.path, mode).await,
+        None => true,
+    };
+    if existing.as_deref() == Some(rendered.text.as_str()) && mode_matches {
         ui::success(format!("{} is already up to date", ui::emphasis(target)));
         return Ok(ExitCode::SUCCESS);
     }
@@ -145,6 +157,9 @@ async fn deploy(target: &Target, template: &str, rendered: &Rendered, yes: bool)
     let redacted_existing = existing.as_deref().map(|existing| redactor.redact_existing(existing));
     if redacted_existing.as_deref() != Some(redactor.redacted_rendered()) {
         print_color_words(&target.to_string(), redacted_existing.as_deref(), redactor.redacted_rendered());
+    }
+    if let Some(mode) = mode.filter(|_| !mode_matches) {
+        ui::warning(format!("Mode changing to {}", ui::emphasis(format!("{mode:o}"))));
     }
     for reference in existing.as_deref().map(|existing| redactor.changed_secrets(existing)).unwrap_or_default() {
         ui::warning(format!("Secret changed: {}", ui::emphasis(reference)));
@@ -156,10 +171,15 @@ async fn deploy(target: &Target, template: &str, rendered: &Rendered, yes: bool)
         return Ok(ExitCode::FAILURE);
     }
     let progress = ui::spinner(format!("Writing {}", ui::emphasis(target)));
-    target.write(&rendered.text).await?;
+    target.write(&rendered.text, mode).await?;
     progress.finish_and_clear();
     ui::success(format!("Deployed to {}", ui::emphasis(target)));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Parse an octal file mode such as 640 or 0o640
+fn parse_mode(mode: &str) -> Result<u32, String> {
+    u32::from_str_radix(mode.trim_start_matches("0o"), 8).ok().filter(|mode| *mode <= 0o7777).ok_or_else(|| format!("{mode} is not an octal file mode"))
 }
 
 /// Ends text with exactly one newline
