@@ -16,6 +16,7 @@ pub struct Redactor {
 }
 
 impl Redactor {
+    /// Prepare to hide the secrets that `substitutions` injected into `template`
     pub fn new(template: &str, substitutions: &[Substitution]) -> Self {
         let mut secrets: Vec<(String, String)> = substitutions
             .iter()
@@ -62,10 +63,12 @@ impl Redactor {
         Self { redacted_rendered, secrets, secret_lines }
     }
 
+    /// The rendered file with every secret replaced by `<REDACTED>`
     pub fn redacted_rendered(&self) -> &str {
         &self.redacted_rendered
     }
 
+    /// Hide current and older secrets in the file being replaced
     pub fn redact_existing(&self, existing: &str) -> String {
         // Secrets that haven't changed are hidden wherever they appear
         let mut redacted = existing.to_string();

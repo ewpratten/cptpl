@@ -30,12 +30,15 @@ pub trait SecretProvider {
 pub struct Substitution {
     /// Byte range of the reference, including any `{{ }}`, in the template
     pub span: Range<usize>,
+    /// Secret value the reference resolved to
     pub value: String,
 }
 
 /// A template with every secret reference replaced by its value
 pub struct Rendered {
+    /// Rendered file contents
     pub text: String,
+    /// Every reference that was replaced, in template order
     pub substitutions: Vec<Substitution>,
 }
 

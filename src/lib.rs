@@ -21,12 +21,24 @@ pub enum Host {
 
 impl Host {
     /// Connect to a remote host through the system ssh client, so its config applies
+    ///
+    /// ```no_run
+    /// # async fn example() -> anyhow::Result<()> {
+    /// let host = cptpl::Host::connect("user@example.com").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn connect(destination: &str) -> Result<Self> {
         let session = open_session(destination).await?;
         Ok(Self::Remote(Sftp::from_session(session, SftpOptions::default()).await?))
     }
 
     /// Connect to a remote host and act as root there through passwordless sudo
+    ///
+    /// ```no_run
+    /// # async fn example() -> anyhow::Result<()> {
+    /// let host = cptpl::Host::connect_with_sudo("user@example.com").await?;
+    /// # Ok(()) }
+    /// ```
     pub async fn connect_with_sudo(destination: &str) -> Result<Self> {
         let session = Arc::new(open_session(destination).await?);
         let mut server = session
@@ -49,6 +61,13 @@ impl Host {
         Ok(Self::Remote(sftp))
     }
 
+    /// Whether a directory exists at `path`
+    ///
+    /// ```
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// assert!(cptpl::Host::Local.is_dir(std::path::Path::new("/")).await);
+    /// # });
+    /// ```
     pub async fn is_dir(&self, path: &Path) -> bool {
         match self {
             Self::Local => path.is_dir(),
@@ -59,6 +78,17 @@ impl Host {
     }
 
     /// Whether a file exists with exactly this mode
+    ///
+    /// ```
+    /// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+    /// let directory = tempfile::tempdir()?;
+    /// let path = directory.path().join("app.env");
+    /// cptpl::Host::Local.write(&path, b"TOKEN=abc\n", Some(0o640)).await?;
+    /// assert!(cptpl::Host::Local.has_mode(&path, 0o640).await);
+    /// # anyhow::Ok(())
+    /// # })?;
+    /// # anyhow::Ok(())
+    /// ```
     pub async fn has_mode(&self, path: &Path, mode: u32) -> bool {
         match self {
             Self::Local => std::fs::metadata(path).is_ok_and(|metadata| metadata.mode() & 0o7777 == mode),
@@ -67,6 +97,15 @@ impl Host {
     }
 
     /// Current contents of a file, if it exists
+    ///
+    /// ```
+    /// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+    /// let directory = tempfile::tempdir()?;
+    /// assert_eq!(cptpl::Host::Local.read(&directory.path().join("missing")).await?, None);
+    /// # anyhow::Ok(())
+    /// # })?;
+    /// # anyhow::Ok(())
+    /// ```
     pub async fn read(&self, path: &Path) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Local => match std::fs::read(path) {
@@ -85,6 +124,18 @@ impl Host {
     /// Write to a temporary file and swap it in, so readers never see a partial file
     ///
     /// A file being replaced keeps its owner, and its mode unless one is given. New files default to being only readable by their owner
+    ///
+    /// ```
+    /// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+    /// let directory = tempfile::tempdir()?;
+    /// let path = directory.path().join("app.env");
+    /// cptpl::Host::Local.write(&path, b"TOKEN=abc\n", None).await?;
+    /// assert_eq!(cptpl::Host::Local.read(&path).await?, Some(b"TOKEN=abc\n".to_vec()));
+    /// assert!(cptpl::Host::Local.has_mode(&path, 0o600).await);
+    /// # anyhow::Ok(())
+    /// # })?;
+    /// # anyhow::Ok(())
+    /// ```
     pub async fn write(&self, path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
         match self {
             Self::Local => {

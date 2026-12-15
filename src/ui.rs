@@ -22,10 +22,12 @@ pub fn emphasis(text: impl Display) -> String {
     style(text).for_stderr().bold().to_string()
 }
 
+/// Print a status line marked with a green check
 pub fn success(message: impl Display) {
     eprintln!("{} {message}", SUCCESS.apply_to("✔"));
 }
 
+/// Print a status line marked with a yellow `!`
 pub fn warning(message: impl Display) {
     eprintln!("{} {message}", WARNING.apply_to("!"));
 }
