@@ -1,3 +1,4 @@
+mod cli;
 mod diff;
 mod redact;
 mod secrets_providers;
@@ -5,61 +6,17 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use cli::{Args, Destination};
 use cptpl::Host;
 use dialoguer::Confirm;
 use dialoguer::theme::ColorfulTheme;
 use diff::print_color_words;
 use redact::Redactor;
 use secrets_providers::{Rendered, Resolver};
-use std::convert::Infallible;
 use std::fmt;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::str::FromStr;
-
-/// Render a file with its secrets injected and write it locally or to a remote host
-#[derive(Parser)]
-struct Args {
-    /// Template holding secret references such as op://vault/item/field or env://NAME
-    source: PathBuf,
-
-    /// Local path or scp-style host:[path] to write to, where a directory receives the source's file name
-    destination: Destination,
-
-    /// Write without asking for confirmation
-    #[arg(short, long)]
-    yes: bool,
-
-    /// Octal mode to give the file, instead of keeping an existing file's mode or defaulting to 600
-    #[arg(short, long, value_parser = parse_mode)]
-    mode: Option<u32>,
-
-    /// Read and write the remote file as root, through passwordless sudo
-    #[arg(short, long)]
-    sudo: bool,
-}
-
-/// Where the rendered file is written, as given on the command line
-#[derive(Clone)]
-enum Destination {
-    Local(PathBuf),
-    Remote { host: String, path: PathBuf },
-}
-
-impl FromStr for Destination {
-    type Err = Infallible;
-
-    /// Destinations with a colon before any slash are scp-style
-    fn from_str(destination: &str) -> Result<Self, Self::Err> {
-        Ok(match destination.split_once(':') {
-            Some((host, path)) if !host.contains('/') => {
-                Self::Remote { host: host.to_owned(), path: PathBuf::from(if path.is_empty() { "." } else { path }) }
-            }
-            _ => Self::Local(PathBuf::from(destination)),
-        })
-    }
-}
 
 /// The exact file that will be written, on the host it lives on
 struct Target {
@@ -175,11 +132,6 @@ async fn deploy(target: &Target, template: &str, rendered: &Rendered, mode: Opti
     progress.finish_and_clear();
     ui::success(format!("Deployed to {}", ui::emphasis(target)));
     Ok(ExitCode::SUCCESS)
-}
-
-/// Parse an octal file mode such as 640 or 0o640
-fn parse_mode(mode: &str) -> Result<u32, String> {
-    u32::from_str_radix(mode.trim_start_matches("0o"), 8).ok().filter(|mode| *mode <= 0o7777).ok_or_else(|| format!("{mode} is not an octal file mode"))
 }
 
 /// Ends text with exactly one newline
