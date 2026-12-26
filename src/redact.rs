@@ -32,7 +32,7 @@ impl Redactor {
             let line_end = line_start + line.trim_end_matches('\n').len();
             let spans: Vec<_> = substitutions.iter().map(|substitution| &substitution.span).filter(|span| span.start >= line_start && span.end <= line_end).collect();
             if !spans.is_empty() {
-                let mut pattern = String::from("^");
+                let mut pattern = "^".to_string();
                 let mut hidden = String::new();
                 let mut literal_start = line_start;
                 for span in spans {
