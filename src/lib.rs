@@ -40,6 +40,7 @@ impl Host {
     /// # Ok(()) }
     /// ```
     pub async fn connect_with_sudo(destination: &str) -> Result<Self> {
+        // Start an SFTP server as root on the remote host
         let session = Arc::new(open_session(destination).await?);
         let mut server = session
             .arc_command("sudo")

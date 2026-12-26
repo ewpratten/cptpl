@@ -18,6 +18,7 @@ pub struct Redactor {
 impl Redactor {
     /// Prepare to hide the secrets that `substitutions` injected into `template`
     pub fn new(template: &str, substitutions: &[Substitution]) -> Self {
+        // Collect the secret values, longest first
         let mut secrets: Vec<(String, String)> = substitutions
             .iter()
             .filter(|substitution| !substitution.value.is_empty())
@@ -25,7 +26,7 @@ impl Redactor {
             .collect();
         secrets.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
 
-        // Build a pattern for every template line holding a secret, which never spans lines
+        // Build a pattern for every template line holding a secret (they never span lines)
         let mut secret_lines = Vec::new();
         let mut line_start = 0;
         for line in template.split_inclusive('\n') {
@@ -76,7 +77,8 @@ impl Redactor {
             redacted = redacted.replace(value, REDACTED);
         }
 
-        // Older secrets can only sit in lines that differ from the redacted rendered file, so look for them hunk by hunk
+        // Older secrets can only sit in lines that differ from the redacted rendered file,
+        // so look for them hunk by hunk
         let rendered_lines: HashSet<&str> = self.redacted_rendered.lines().collect();
         ContentDiff::by_line([redacted.as_str(), self.redacted_rendered.as_str()])
             .hunks()
@@ -93,22 +95,24 @@ impl Redactor {
 
     /// Hide older secrets in existing lines that a diff pairs with some redacted rendered lines
     fn redact_changed(&self, existing_text: &str, rendered_text: &str, rendered_lines: &HashSet<&str>) -> String {
-        // Lines replaced by ones holding secrets hold older secrets, unless every secret slot's value is already hidden
+        // Replaced lines hold older secrets, unless every secret slot is already hidden
         if rendered_text.matches(REDACTED).count() > existing_text.matches(REDACTED).count() {
-            // An older secret may span lines, so match the replacement's whole shape with any text in its slots
+            // An older secret may span lines, so match the replacement's whole shape with any
+            // text in its slots
             let pattern = rendered_text.split(REDACTED).map(regex::escape).collect::<Vec<_>>().join("(?s:.*)");
             if Regex::new(&format!(r"\A{pattern}\z")).expect("Pattern is built from escaped literals").is_match(existing_text) {
                 return rendered_text.to_owned();
             }
 
-            // Otherwise the template changed around its secrets too, so nothing shows where they are and every line is hidden
+            // Otherwise the template changed around its secrets too, so nothing shows where
+            // they are and every line is hidden
             return existing_text
                 .split_inclusive('\n')
                 .map(|line| format!("{REDACTED}{}", if line.ends_with('\n') { "\n" } else { "" }))
                 .collect();
         }
 
-        // Any other line shaped like a template line holding secrets may hold an older secret, so hide its secret slots
+        // Hide the secret slots of other lines that are shaped like a line with secrets
         existing_text
             .split_inclusive('\n')
             .map(|line| {

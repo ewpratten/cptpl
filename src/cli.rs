@@ -7,7 +7,7 @@ use std::str::FromStr;
 use clap::Parser;
 
 /// Render a file with its secrets injected and write it locally or to a remote host
-#[derive(Parser)]
+#[derive(Debug, Parser)]
 pub(crate) struct Args {
     /// Template holding secret references such as op://vault/item/field or env://NAME
     pub(crate) source: PathBuf,
@@ -29,7 +29,7 @@ pub(crate) struct Args {
 }
 
 /// Where the rendered file is written, as given on the command line
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) enum Destination {
     Local(PathBuf),
     Remote { host: String, path: PathBuf },

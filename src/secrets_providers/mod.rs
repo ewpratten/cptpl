@@ -22,7 +22,13 @@ pub trait SecretProvider {
 
     /// Look up several secrets, returning their values in order. Override this when one batched lookup is cheaper than many
     fn resolve_all(&self, references: &[&str]) -> Result<Vec<String>> {
-        references.iter().map(|reference| self.resolve(reference).with_context(|| format!("Failed to resolve {}://{reference}", self.scheme()))).collect()
+        references
+            .iter()
+            .map(|reference| {
+                self.resolve(reference)
+                    .with_context(|| format!("Failed to resolve {}://{reference}", self.scheme()))
+            })
+            .collect()
     }
 }
 
@@ -53,13 +59,23 @@ impl Resolver {
     /// or bare, following 1Password's rules: not glued to a preceding word, and running over
     /// letters, digits, `-_./?` and inner spaces
     pub fn new(providers: impl IntoIterator<Item = Box<dyn SecretProvider>>) -> Self {
-        let providers: HashMap<_, _> = providers.into_iter().map(|provider| (provider.scheme(), provider)).collect();
-        let schemes = providers.keys().map(|scheme| regex::escape(scheme)).collect::<Vec<_>>().join("|");
+        let providers: HashMap<_, _> = providers
+            .into_iter()
+            .map(|provider| (provider.scheme(), provider))
+            .collect();
+        let schemes = providers
+            .keys()
+            .map(|scheme| regex::escape(scheme))
+            .collect::<Vec<_>>()
+            .join("|");
         let reference_pattern = Regex::new(&format!(
             r"\{{\{{[ \t]*(?<enclosed>(?:{schemes})://[^}}\n]*?)[ \t]*\}}\}}|(?<bare>(?:{schemes})://[A-Za-z0-9_./?-](?:[A-Za-z0-9 _./?-]*[A-Za-z0-9_./?-])?)"
         ))
         .expect("Reference pattern is built from escaped schemes");
-        Self { providers, reference_pattern }
+        Self {
+            providers,
+            reference_pattern,
+        }
     }
 
     /// Byte ranges of every secret reference in some text, paired with the URI each one names
@@ -71,7 +87,13 @@ impl Resolver {
                 if let Some(enclosed) = captures.name("enclosed") {
                     return Some((span, enclosed.as_str()));
                 }
-                let glued_to_word = text[..span.start].chars().next_back().is_some_and(|previous| previous.is_ascii_alphanumeric() || "-+\\.".contains(previous));
+                let glued_to_word =
+                    text[..span.start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|previous| {
+                            previous.is_ascii_alphanumeric() || "-+\\.".contains(previous)
+                        });
                 (!glued_to_word).then(|| (span.clone(), &text[span]))
             })
             .collect()
@@ -79,11 +101,22 @@ impl Resolver {
 
     /// Replace every secret reference in a template, resolving each provider's distinct references in one batch
     /// and announcing each batch's provider name and size to `on_batch` first
-    pub fn render(&self, template: &str, mut on_batch: impl FnMut(&str, usize)) -> Result<Rendered> {
+    pub fn render(
+        &self,
+        template: &str,
+        mut on_batch: impl FnMut(&str, usize),
+    ) -> Result<Rendered> {
+        // Find the scheme and reference of every secret in the template
         let references: Vec<_> = self
             .find_references(template)
             .into_iter()
-            .map(|(span, uri)| (span, uri.split_once("://").expect("Pattern only matches scheme:// URIs")))
+            .map(|(span, uri)| {
+                (
+                    span,
+                    uri.split_once("://")
+                        .expect("Pattern only matches scheme:// URIs"),
+                )
+            })
             .collect();
 
         // Group distinct references by scheme, each batch in first-seen order
@@ -101,8 +134,19 @@ impl Resolver {
             let provider = &self.providers[scheme];
             on_batch(provider.name(), batch.len());
             let values = provider.resolve_all(&batch)?;
-            ensure!(values.len() == batch.len(), "{} returned {} values for {} references", provider.name(), values.len(), batch.len());
-            resolved.extend(batch.into_iter().map(|reference| (scheme, reference)).zip(values));
+            ensure!(
+                values.len() == batch.len(),
+                "{} returned {} values for {} references",
+                provider.name(),
+                values.len(),
+                batch.len()
+            );
+            resolved.extend(
+                batch
+                    .into_iter()
+                    .map(|reference| (scheme, reference))
+                    .zip(values),
+            );
         }
 
         // Splice the values into the template
@@ -117,12 +161,18 @@ impl Resolver {
             substitutions.push(Substitution { span, value });
         }
         text.push_str(&template[copied_up_to..]);
-        Ok(Rendered { text, substitutions })
+        Ok(Rendered {
+            text,
+            substitutions,
+        })
     }
 }
 
 impl Default for Resolver {
     fn default() -> Self {
-        Self::new([Box::new(OnePassword) as Box<dyn SecretProvider>, Box::new(Environment)])
+        Self::new([
+            Box::new(OnePassword) as Box<dyn SecretProvider>,
+            Box::new(Environment),
+        ])
     }
 }

@@ -15,6 +15,7 @@ const ADDED: Style = Style::new().green().force_styling(true);
 
 /// Print a diff in jj's color-words format
 pub fn print_color_words(display_path: &str, existing: Option<&str>, rendered: &str) {
+    // Print the header
     let mut printer = Printer { color: std::io::stdout().is_terminal(), output: Vec::new() };
     let header = if existing.is_some() { "Modified" } else { "Added" };
     printer.paint(&HEADER, format!("{header} regular file {display_path}:"));

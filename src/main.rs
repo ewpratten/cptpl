@@ -29,23 +29,41 @@ impl Target {
     /// Resolve a destination to a file, connecting to its host if it's remote
     async fn open(destination: Destination, file_name: &str, sudo: bool) -> Result<Self> {
         let (host_name, host, path) = match destination {
-            Destination::Local(_) if sudo => bail!("--sudo is only supported for remote destinations"),
+            Destination::Local(_) if sudo => {
+                bail!("--sudo is only supported for remote destinations")
+            }
             Destination::Local(path) => (None, Host::Local, path),
             Destination::Remote { host, path } => {
                 let progress = ui::spinner(format!("Connecting to {}", ui::emphasis(&host)));
-                let connection = if sudo { Host::connect_with_sudo(&host).await? } else { Host::connect(&host).await? };
+                let connection = if sudo {
+                    Host::connect_with_sudo(&host).await?
+                } else {
+                    Host::connect(&host).await?
+                };
                 progress.finish_and_clear();
                 ui::success(format!("Connected to {}", ui::emphasis(&host)));
                 (Some(host), connection, path)
             }
         };
-        let path = if host.is_dir(&path).await { path.join(file_name) } else { path };
-        Ok(Self { host_name, host, path })
+        let path = if host.is_dir(&path).await {
+            path.join(file_name)
+        } else {
+            path
+        };
+        Ok(Self {
+            host_name,
+            host,
+            path,
+        })
     }
 
     /// Current contents of the file, if it exists
     async fn read(&self) -> Result<Option<String>> {
-        let bytes = self.host.read(&self.path).await.with_context(|| format!("Failed to read {self}"))?;
+        let bytes = self
+            .host
+            .read(&self.path)
+            .await
+            .with_context(|| format!("Failed to read {self}"))?;
         Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
@@ -72,15 +90,28 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<ExitCode> {
+    // Handle program arguments
     let args = Args::parse();
-    let file_name = args.source.file_name().context("Source has no file name")?.to_string_lossy().into_owned();
-    let template = std::fs::read_to_string(&args.source).with_context(|| format!("Failed to read {}", args.source.display()))?;
+    let file_name = args
+        .source
+        .file_name()
+        .context("Source has no file name")?
+        .to_string_lossy()
+        .into_owned();
+
+    // Load the template
+    let template = std::fs::read_to_string(&args.source)
+        .with_context(|| format!("Failed to read {}", args.source.display()))?;
 
     // Render in memory first, so a failed lookup never deploys a partial file
     let template = with_single_trailing_newline(&template);
     let progress = ui::spinner("Resolving secrets");
     let rendered = Resolver::default().render(&template, |provider, count| {
-        progress.set_message(format!("Resolving {count} {} from {}", if count == 1 { "secret" } else { "secrets" }, ui::emphasis(provider)))
+        progress.set_message(format!(
+            "Resolving {count} {} from {}",
+            if count == 1 { "secret" } else { "secrets" },
+            ui::emphasis(provider)
+        ))
     })?;
     progress.finish_and_clear();
     match rendered.substitutions.len() {
@@ -89,13 +120,20 @@ async fn run() -> Result<ExitCode> {
         count => ui::success(format!("Resolved {count} secrets")),
     }
 
+    // Deploy the rendered file
     let target = Target::open(args.destination, &file_name, args.sudo).await?;
     let result = deploy(&target, &template, &rendered, args.mode, args.yes).await;
     target.host.close().await?;
     result
 }
 
-async fn deploy(target: &Target, template: &str, rendered: &Rendered, mode: Option<u32>, yes: bool) -> Result<ExitCode> {
+async fn deploy(
+    target: &Target,
+    template: &str,
+    rendered: &Rendered,
+    mode: Option<u32>,
+    yes: bool,
+) -> Result<ExitCode> {
     // Skip the write entirely when nothing would change
     let progress = ui::spinner(format!("Reading {}", ui::emphasis(target)));
     let existing = target.read().await?;
@@ -111,14 +149,27 @@ async fn deploy(target: &Target, template: &str, rendered: &Rendered, mode: Opti
 
     // Show what will change, without revealing any secrets
     let redactor = Redactor::new(template, &rendered.substitutions);
-    let redacted_existing = existing.as_deref().map(|existing| redactor.redact_existing(existing));
+    let redacted_existing = existing
+        .as_deref()
+        .map(|existing| redactor.redact_existing(existing));
     if redacted_existing.as_deref() != Some(redactor.redacted_rendered()) {
-        print_color_words(&target.to_string(), redacted_existing.as_deref(), redactor.redacted_rendered());
+        print_color_words(
+            &target.to_string(),
+            redacted_existing.as_deref(),
+            redactor.redacted_rendered(),
+        );
     }
     if let Some(mode) = mode.filter(|_| !mode_matches) {
-        ui::warning(format!("Mode changing to {}", ui::emphasis(format!("{mode:o}"))));
+        ui::warning(format!(
+            "Mode changing to {}",
+            ui::emphasis(format!("{mode:o}"))
+        ));
     }
-    for reference in existing.as_deref().map(|existing| redactor.changed_secrets(existing)).unwrap_or_default() {
+    for reference in existing
+        .as_deref()
+        .map(|existing| redactor.changed_secrets(existing))
+        .unwrap_or_default()
+    {
         ui::warning(format!("Secret changed: {}", ui::emphasis(reference)));
     }
 
@@ -144,5 +195,8 @@ fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("No terminal to confirm on, pass --yes to write anyway");
     }
-    Ok(Confirm::with_theme(&ColorfulTheme::default()).with_prompt(question).default(false).interact()?)
+    Ok(Confirm::with_theme(&ColorfulTheme::default())
+        .with_prompt(question)
+        .default(false)
+        .interact()?)
 }
