@@ -65,6 +65,7 @@ impl Printer {
     }
 
     fn line_number(&mut self, left: Option<u32>, right: Option<u32>, is_context: bool) {
+        // Show the number on each side, or leave a gap
         let dim = |style: Style| if is_context { style.dim() } else { style };
         match left {
             Some(number) => {
