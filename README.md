@@ -7,4 +7,3 @@
 This repository is a public push-mirror of a segment of my personal projects monorepo. As such, pull requests are not accepted here.
 
 If you would like to contribute a patch, please email me at the address [on my website](https://ewpratten.com).
-
